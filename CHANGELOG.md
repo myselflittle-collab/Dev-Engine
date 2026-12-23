@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 — 2026-12-24
+
+### Fixed
+- Websites are now designed by the connected AI from your description. Before, every request got one of 12 fixed templates. Without an AI, the template now follows your subject, colours, style and requested sections, and says it is a template.
+- When an AI answer is cut off, the Agent asks for the rest. If the AI's allowance runs out, finished files are kept, the app is marked "not finished", and **Continue building** carries on with the same or another AI.
+- Missing scripts, stylesheets and imported files now count as errors, so an incomplete app is no longer reported as passed.
+- Usage-limit messages explain whose limit it is and what to do.
+- Half-written code no longer appears in the chat.
+
+### Changed
+- Random stock photos were replaced with illustrations that match the subject.
+
 ## 1.1.0 — 2026-12-23
 
 ### Security

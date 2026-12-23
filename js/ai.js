@@ -52,10 +52,32 @@ export function aiReady(settings) {
   return !!(ai.apiKey || ai.provider === 'ollama' || (AI_PROVIDERS[ai.provider] && AI_PROVIDERS[ai.provider].nokey));
 }
 
+const FILE_BLOCK = /<<<FILE\s+([^\n]+?)\s*\n([\s\S]*?)\n?>>>(?=\s*(?:\n|$|<<<))/g;
 const EDIT_BLOCK = '<<<EDIT[ \\t]+([^\\n]+?)[ \\t]*\\n([\\s\\S]*?)\\n>>>[ \\t]*(?=\\n|$)';
 
+/** Models sometimes forget the closing >>> before the next block; add it so two files are never merged. */
+function closeBlocks(text) {
+  let open = false;
+  return String(text).split('\n').map((l) => {
+    const starts = /^<<<(FILE|EDIT)\s+\S/.test(l);
+    const fix = open && (starts || /^<<<DELETE\s+\S/.test(l)) ? '>>>\n' : '';
+    if (starts) open = true; else if (fix || /(^|[^>])>>>\s*$/.test(l)) open = false;
+    return fix + l;
+  }).join('\n');
+}
+
+/** Split a reply at a file block that never finished: { done, path } (path is null when nothing is cut off). */
+export function splitUnfinished(raw) {
+  const text = closeBlocks(raw);
+  const blank = (m) => ' '.repeat(m.length);
+  const rest = text.replace(FILE_BLOCK, blank).replace(new RegExp(EDIT_BLOCK, 'g'), blank);
+  const m = rest.match(/<<<(?:FILE|EDIT)\s+([^\n]+)/);
+  return m ? { done: text.slice(0, m.index), path: m[1].trim().replace(/^\.?\//, '') } : { done: text, path: null };
+}
+
 /** Parse <<<FILE ...>>>, <<<EDIT ...>>> and <<<DELETE ...>>> blocks from model output. */
-export function parseEdits(text) {
+export function parseEdits(raw) {
+  const text = closeBlocks(raw);
   const edits = [];
   const re = /<<<FILE\s+([^\n]+?)\s*\n([\s\S]*?)\n?>>>(?=\s*(?:\n|$|<<<))/g;
   let m;
@@ -110,10 +132,11 @@ export function resolveEdits(edits, files) {
 
 /** Text without the file blocks (for display). */
 export function stripEdits(text) {
-  return text
+  return splitUnfinished(text).done
     .replace(/<<<FILE\s+([^\n]+?)\s*\n[\s\S]*?\n?>>>(?=\s*(?:\n|$|<<<))/g, '')
     .replace(new RegExp(EDIT_BLOCK, 'g'), '')
     .replace(/<<<DELETE\s+[^\n>]+?\s*>>>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -152,7 +175,52 @@ export function projectContext(project, { activeFile, problems = [], consoleText
  * Call the configured model. messages: [{role:'user'|'assistant', content}]
  * onToken(textSoFar) is called as the response streams in.
  */
-export async function chat(settings, messages, { system = SYSTEM_PROMPT, onToken = () => {}, onNotice = () => {}, signal } = {}) {
+export async function chat(settings, messages, { onToken = () => {}, ...opts } = {}) {
+  let partial = '';
+  try {
+    return await send(settings, messages, { ...opts, onToken: (t) => { partial = t; onToken(t); } });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    const err = new Error(explainAIError((e && e.message) || String(e)));
+    err.partial = partial; // what was written before it failed is still useful
+    throw err;
+  }
+}
+
+/** Say what a usage-limit error means and what to do about it. */
+export function explainAIError(msg) {
+  if (/insufficient|out of (credit|limit|usage)|ran out|run out|low balance|\bbalance\b|quota|usage.?limit|credit|funds|\b402\b/i.test(msg)) return `Your AI allowance is used up. This limit belongs to the AI service you are connected to, not to Dev Engine. Tap 🔌 Connect AI to use another one (Gemini and Groq have free keys), or wait until your allowance renews.\n\nDetails: ${msg}`;
+  if (/\b429\b|rate.?limit|too many requests/i.test(msg)) return `The AI is getting too many requests. Wait a minute and try again, or connect another AI.\n\nDetails: ${msg}`;
+  return msg;
+}
+
+/**
+ * Like chat(), but if the answer is cut off, asks for the rest.
+ * Returns { text, incomplete } — text holds only finished blocks; incomplete is null or { path, reason }.
+ */
+export async function chatComplete(settings, messages, { onToken = () => {}, onContinue = () => {}, maxContinues = 4, ...opts } = {}) {
+  let acc = '';
+  let msgs = messages;
+  for (let i = 0; ; i++) {
+    let part; let error = null; let cut = false;
+    try {
+      part = await chat(settings, msgs, { ...opts, onToken: (t) => onToken(acc + t), onNotice: () => { cut = true; } });
+    } catch (e) {
+      if (e.name === 'AbortError' || (!e.partial && !acc)) throw e;
+      part = e.partial || ''; error = e;
+    }
+    const { done, path } = splitUnfinished(part);
+    acc += done + (done.endsWith('\n') ? '' : '\n');
+    if (error) return { text: acc, incomplete: { path, reason: error.message } };
+    if (!path && !cut) return { text: acc, incomplete: null };
+    if (i >= maxContinues) return { text: acc, incomplete: { path, reason: 'The AI kept reaching its length limit.' } };
+    onContinue(path);
+    const finished = [...new Set(parseEdits(acc).map((e) => e.path))];
+    msgs = [...messages, { role: 'assistant', content: acc.trim() || '(My answer was cut off.)' }, { role: 'user', content: `Your answer was cut off${path ? ` while writing ${path}, and that part was lost. Send ${path} again, complete from its first line` : ''}. Then send everything still missing.${finished.length ? ` Already received, do not repeat: ${finished.join(', ')}.` : ''} If a file is long, split it into smaller files. Use the same block format and no introduction.` }];
+  }
+}
+
+async function send(settings, messages, { system = SYSTEM_PROMPT, onToken = () => {}, onNotice = () => {}, signal } = {}) {
   const ai = settings.ai || {};
   if (!aiReady(settings)) throw new Error('No AI connected. Tap 🔌 Connect AI.');
   if (ai.provider === 'puter') return puterChat(ai, messages, system, onToken, signal);
@@ -234,6 +302,7 @@ async function puterChat(ai, messages, system, onToken, signal) {
     if (resp && typeof resp[Symbol.asyncIterator] === 'function') {
       for await (const part of resp) {
         if (signal && signal.aborted) throw new DOMException('Stopped', 'AbortError');
+        if (part && (part.error || part.type === 'error' || part.success === false)) throw part.error || part;
         const t = (part && (part.text ?? (part.message && part.message.content))) || '';
         if (t) { text += t; onToken(text); }
       }

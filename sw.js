@@ -10,7 +10,7 @@ export const SHELL = [
   './', 'index.html', 'manifest.webmanifest',
   'css/app.css', 'css/builder.css',
   'assets/logo.svg', 'assets/icon-180.png', 'assets/icon-192.png', 'assets/icon-512.png',
-  ...['ai', 'app', 'appgen', 'assistant', 'backend', 'builder', 'github', 'media', 'python', 'runner', 'sandbox', 'shell', 'sitegen', 'siterender', 'store', 'templates', 'ui', 'vfs'].map((f) => `js/${f}.js`),
+  ...['ai', 'app', 'appgen', 'assistant', 'backend', 'builder', 'github', 'media', 'python', 'runner', 'sandbox', 'shell', 'sitegen', 'sitebrief', 'siterender', 'store', 'templates', 'ui', 'vfs'].map((f) => `js/${f}.js`),
   'apps/_base.css',
   ...['todo', 'calculator', 'expense', 'tictactoe'].flatMap((id) => app(id, true)),
   ...['notes', 'quiz', 'timer', 'weather', 'snake', 'password', 'converter', 'drawing', 'kanban'].flatMap((id) => app(id, false)),
@@ -25,7 +25,8 @@ export function isPinnedLibrary(href) {
 async function networkFirst(req) {
   const cache = await caches.open(SHELL_CACHE);
   try {
-    const res = await fetch(req);
+    // revalidate, so files of an old and a new version are never mixed
+    const res = await fetch(req.mode === 'navigate' ? req : new Request(req, { cache: 'no-cache' }));
     if (res.ok) await cache.put(req, res.clone());
     return res;
   } catch (e) {

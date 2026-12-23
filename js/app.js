@@ -6,12 +6,13 @@ import { normalize, join, dirname, basename, languageForPath, fileIcon, buildTre
 import { transpileFiles, collectPackages, buildWebDoc, buildNodeDoc, isJsTestFile, isPyTestFile, staticChecks } from './runner.js';
 import { runPython, testPython, lintPython, pipInstall, loadPython } from './python.js';
 import { createShell } from './shell.js';
-import { chat, parseEdits, resolveEdits, stripEdits, diffStats, projectContext, renderMarkdown } from './ai.js';
+import { chat, chatComplete, parseEdits, resolveEdits, stripEdits, diffStats, projectContext, renderMarkdown } from './ai.js';
 import { Backend, defaultServerCommand } from './backend.js';
 import { importRepo, pushRepo } from './github.js';
 import { openBuilder, closeBuilder } from './builder.js';
 import { classify, loadApp, APPS } from './appgen.js';
 import { generateSite, KINDS } from './sitegen.js';
+import { briefPrompt, parseBrief, siteFromBrief, BRIEF_SYSTEM } from './sitebrief.js';
 import { AI_PROVIDERS, aiReady as aiReadyFor } from './ai.js';
 
 const MONACO_BASE = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/';
@@ -121,12 +122,37 @@ function updateAIButton() {
 function aiReady() { return aiReadyFor(S.settings); }
 
 /** Route a natural-language request: website → visual builder, app → generated project, code → template / Agent. */
-async function handleRequest(text, { fromAgent } = {}) {
+async function handleRequest(text, opts = {}) {
+  if (S.designing) { toast('Still designing your website…'); return true; }
+  return routeRequest(text, opts);
+}
+
+/** Design a website with the connected AI; fall back to a built-in template and say so. */
+async function designSite(text, kind) {
+  if (!aiReady()) return { site: generateSite(text, kind), note: 'ℹ️ No AI is connected, so this is a built-in template adjusted to your words. Connect an AI (⚙) and create the site again for a design made from your description.' };
+  S.designing = true;
+  const go = $('#ask-go'); const label = go.textContent;
+  go.disabled = true; go.textContent = '✨ Designing…';
+  const t = el('div', { class: 'toast' }, el('span', { class: 'spinner' }), ' The AI is designing your website. This can take a minute…');
+  $('#toasts').append(t);
+  const ac = new AbortController(); let timer;
+  try {
+    const reply = await Promise.race([
+      chat(S.settings, [{ role: 'user', content: briefPrompt(text) }], { system: BRIEF_SYSTEM, signal: ac.signal }),
+      new Promise((r, rej) => { timer = setTimeout(() => { ac.abort(); rej(new Error('The AI took too long to answer.')); }, 120000); }),
+    ]);
+    return { site: siteFromBrief(parseBrief(reply), text), note: '✨ I designed this from your description. Text in [square brackets] is for you to fill in, and you can replace the illustrations with your own photos.' };
+  } catch (e) {
+    return { site: generateSite(text, kind), note: `⚠ The AI could not design this site, so this is a built-in template adjusted to your words.\n\n${e.message}` };
+  } finally { clearTimeout(timer); t.remove(); S.designing = false; go.disabled = false; go.textContent = label; }
+}
+
+async function routeRequest(text, { fromAgent } = {}) {
   const c = classify(text);
   if (c.type === 'website') {
-    const site = generateSite(text, c.kind);
+    const { site, note } = await designSite(text, c.kind);
     const p = store.createProject({ name: site.name.replace(/[^\w.-]+/g, '-'), template: 'site', runtime: 'site', files: {} });
-    p.site = site; p.prompt = text; store.saveProject(p);
+    p.site = site; p.prompt = text; p.designNote = note; store.saveProject(p);
     if (fromAgent) agentBubble('ai', renderMarkdown(`🎨 Opening the visual builder for **${esc(site.name)}**…`));
     location.hash = '#/site/' + p.id;
     return true;
@@ -1596,9 +1622,9 @@ async function agentSend(text, opts = {}) {
   let result = null;
   try {
     const notices = [];
-    const reply = await chat(S.settings, messages, {
+    const { text: reply, incomplete } = await chatComplete(S.settings, messages, {
       signal: ac.signal,
-      onNotice: (n) => notices.push(n),
+      onContinue: (f) => agentBubble('sys', `The answer was cut off${f ? ` while writing ${esc(f)}` : ''} — asking for the rest…`),
       onToken: (t) => {
         const visible = stripEdits(t.replace(/<<<(?:FILE|EDIT)\s+([^\n]+)\n[\s\S]*$/, (m, f) => `\n\n✍️ writing \`${f.trim()}\`…`));
         bubble.innerHTML = renderMarkdown(visible);
@@ -1620,11 +1646,12 @@ async function agentSend(text, opts = {}) {
       failures = failures.filter((f) => !fixed.has(f.path));
       if (failures.length) notices.push(`Not changed: ${failures.map((f) => `${f.path} (${f.reason})`).join(', ')}.`);
     }
+    if (incomplete) notices.push(`The AI stopped before finishing${incomplete.path ? ` ${incomplete.path}` : ''}. ${incomplete.reason}`);
     for (const n of new Set(notices)) agentBubble('sys', '⚠ ' + esc(n));
     p.agentChat.push({ role: 'user', content: text.slice(0, 3000), display: opts.display });
     p.agentChat.push({ role: 'assistant', content: reply });
     while (p.agentChat.length > 30) p.agentChat.shift();
-    result = { text: reply, edits, applied: false };
+    result = { text: reply, edits, applied: false, incomplete };
     if (edits.length) {
       const card = editsCard(edits, opts.label || 'Agent edit', () => { result.applied = true; });
       bubble.append(card);
@@ -1738,7 +1765,7 @@ async function autoFix() {
     if (!errors.length && !t.failed) { agentBubble('ai', renderMarkdown(`✅ **All green!** The app runs without errors${t.total ? ` and all ${t.total} tests pass` : ''}.`)); return { green: true, total: t.total, failed: 0, errors: 0, rounds: round }; }
     if (round > max) { agentBubble('ai', renderMarkdown(`⚠ Stopped after ${max} fix rounds. ${errors.length} error(s) and ${t.failed} failing test(s) remain — review the Problems and Tests tabs, or run the loop again.`)); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
     const r = await agentSend(`Round ${round} of automatic fixing. Running the app and tests produced the problems below (see "Current problems", "Recent console/run output" and "Latest test results"). Find the root causes and fix them.`, { auto: true, label: `Auto-fix round ${round}`, display: `🛠 Auto-fix round ${round}: ${errors.length} error(s), ${t.failed} failing test(s)` });
-    if (!r || !r.edits.length) { agentBubble('sys', 'The Agent made no changes — stopping.'); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
+    if (!r || !r.edits.length || r.incomplete) { agentBubble('sys', !r || r.incomplete ? 'Stopped, because the AI could not finish. Your project still has the problems above.' : 'The Agent made no changes — stopping.'); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
   }
   return null;
 }
@@ -1853,6 +1880,31 @@ Requirements:
 - Everything must run without errors and all tests must pass.`;
     const r = await agentSend(spec, { auto: true, label: 'Agent build', display: '🔨 Building: ' + (plan.name || request) });
     if (!r || !r.edits.length) { prog.set(3, 'fail'); agentBubble('ai', renderMarkdown('⚠ The AI did not return any files. Tap **🔁 Try again** or rephrase your request.')).append(el('button', { class: 'btn sm primary', style: { marginTop: '6px' }, onclick: () => runAgentFlow(request) }, '🔁 Try again')); return; }
+    if (r.incomplete) { prog.set(3, 'fail'); showUnfinished(r.incomplete, spec, prog, plan); return; }
+    await finishBuild(prog, plan);
+  } catch (e) {
+    agentBubble('ai', renderMarkdown(`⚠ ${esc(e.message || String(e))}`)).append(el('button', { class: 'btn sm primary', style: { marginTop: '6px' }, onclick: () => runAgentFlow(request) }, '🔁 Try again'), el('button', { class: 'btn sm', style: { marginTop: '6px', marginLeft: '6px' }, onclick: () => connectAIModal() }, '🔌 Change AI'));
+  } finally { S.flowBusy = false; }
+}
+
+/** The AI stopped part-way: say so plainly and offer to carry on from the files that were saved. */
+function showUnfinished(inc, spec, prog, plan) {
+  const card = agentBubble('ai', renderMarkdown(`⏸ **${esc(plan.name || 'Your app')} is not finished yet.** The AI stopped${inc.path ? ` while writing \`${esc(inc.path)}\`` : ''}, so the app will not work properly. The finished files are saved.\n\nConnect another AI if your allowance is used up, then tap **Continue building**.`));
+  const go = el('button', { class: 'btn sm primary' }, '▶ Continue building');
+  go.onclick = async () => {
+    if (S.agentBusy) return toast('Agent is busy…');
+    go.disabled = true;
+    prog.set(3, 'run');
+    const r = await agentSend(`Finish building this app. Some files already exist in the project: keep them unless they need a fix. Create every file that is still missing${inc.path ? `, starting with ${inc.path}` : ''}.\n\n${spec}`, { auto: true, label: 'Continue build', display: '▶ Continue building' });
+    if (!r || r.incomplete || !r.edits.length) { prog.set(3, 'fail'); return showUnfinished((r && r.incomplete) || inc, spec, prog, plan); }
+    await finishBuild(prog, plan);
+  };
+  card.append(el('div', { class: 'qbtns' }, go, el('button', { class: 'btn sm', onclick: () => connectAIModal() }, '🔌 Change AI')));
+  $('#agent-msgs').scrollTop = $('#agent-msgs').scrollHeight;
+}
+
+async function finishBuild(prog, plan) {
+  try {
     prog.set(3, 'done');
     prog.set(4, 'run'); prog.set(5, 'run');
     const res = await autoFix();
@@ -1862,13 +1914,11 @@ Requirements:
     setOut('agent');
     const sum = el('div', { class: 'msg ai result' },
       el('div', { html: renderMarkdown(`${res && res.green ? '🎉' : '⚠'} **${esc(plan.name || 'Your app')} is ${res && res.green ? 'ready' : 'built, with some issues left'}.**\n${res ? (res.total ? `Tests: ${res.total - res.failed}/${res.total} passing. ` : '') + (res.errors ? `${res.errors} error(s) remain. ` : 'No errors. ') : ''}${effectiveRuntime() === 'web' ? 'Open **🌐 Webview** to use it.' : 'Output is in the **Console**.'}\n\nWhat next?`) }),
-      el('div', { class: 'chips' }, ['🌐 Open the app', '🎨 Make it look better', '➕ Add more features', '🌙 Add dark mode', '💡 Explain the code', '🚀 Deploy it'].map((t) => el('button', { class: 'chip', onclick: () => nextStep(t) }, t))));
+      el('div', { class: 'chips' }, ['🌐 Open the app', '🎨 Make it look better', '➕ Add more features', '🌙 Add dark mode', '💡 Explain the code', '🚀 Deploy it'].map((t) => el('button', { class: 'chip', onclick: () => nextStep(t) }, t)), res && res.green ? null : el('button', { class: 'chip', onclick: () => autoFix() }, '🛠 Fix remaining problems')));
     $('#agent-msgs').append(sum);
     prog.set(6, 'done');
     $('#agent-msgs').scrollTop = $('#agent-msgs').scrollHeight;
-  } catch (e) {
-    agentBubble('ai', renderMarkdown(`⚠ ${esc(e.message || String(e))}`)).append(el('button', { class: 'btn sm primary', style: { marginTop: '6px' }, onclick: () => runAgentFlow(request) }, '🔁 Try again'), el('button', { class: 'btn sm', style: { marginTop: '6px', marginLeft: '6px' }, onclick: () => connectAIModal() }, '🔌 Change AI'));
-  } finally { S.flowBusy = false; }
+  } catch (e) { agentBubble('ai', renderMarkdown(`⚠ ${esc(e.message || String(e))}`)); }
 }
 
 async function nextStep(t) {
