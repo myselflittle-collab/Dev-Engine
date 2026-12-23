@@ -6,7 +6,7 @@ import { normalize, join, dirname, basename, languageForPath, fileIcon, buildTre
 import { transpileFiles, collectPackages, buildWebDoc, buildNodeDoc, isJsTestFile, isPyTestFile, staticChecks } from './runner.js';
 import { runPython, testPython, lintPython, pipInstall, loadPython } from './python.js';
 import { createShell } from './shell.js';
-import { chat, parseEdits, stripEdits, diffStats, projectContext, renderMarkdown } from './ai.js';
+import { chat, parseEdits, resolveEdits, stripEdits, diffStats, projectContext, renderMarkdown } from './ai.js';
 import { Backend, defaultServerCommand } from './backend.js';
 import { importRepo, pushRepo } from './github.js';
 import { openBuilder, closeBuilder } from './builder.js';
@@ -1595,17 +1595,32 @@ async function agentSend(text, opts = {}) {
   bubble.after(stopBtn);
   let result = null;
   try {
+    const notices = [];
     const reply = await chat(S.settings, messages, {
       signal: ac.signal,
+      onNotice: (n) => notices.push(n),
       onToken: (t) => {
-        const visible = stripEdits(t.replace(/<<<FILE\s+([^\n]+)\n[\s\S]*$/, (m, f) => `\n\n✍️ writing \`${f.trim()}\`…`));
+        const visible = stripEdits(t.replace(/<<<(?:FILE|EDIT)\s+([^\n]+)\n[\s\S]*$/, (m, f) => `\n\n✍️ writing \`${f.trim()}\`…`));
         bubble.innerHTML = renderMarkdown(visible);
         $('#agent-msgs').scrollTop = $('#agent-msgs').scrollHeight;
       },
     });
     bubble.classList.remove('typing');
     bubble.innerHTML = renderMarkdown(stripEdits(reply) || '(no explanation)');
-    const edits = parseEdits(reply);
+    let { edits, failures } = resolveEdits(parseEdits(reply), p.files);
+    if (failures.length) {
+      // an edit did not match the file: ask once for the whole file instead
+      agentBubble('sys', `Some edits did not match (${failures.map((f) => f.path).join(', ')}) — asking for the full files…`);
+      const again = await chat(S.settings, [...messages, { role: 'assistant', content: reply }, { role: 'user', content: `These EDIT blocks could not be applied:\n${failures.map((f) => `- ${f.path}: ${f.reason}`).join('\n')}\nReturn the complete new content of just these files in FILE blocks.` }], { signal: ac.signal, onNotice: (n) => notices.push(n) });
+      const failed = new Set(failures.map((f) => f.path));
+      const base = { ...p.files, ...Object.fromEntries(edits.filter((e) => e.type === 'write').map((e) => [e.path, e.content])) };
+      const retry = resolveEdits(parseEdits(again).filter((e) => failed.has(e.path)), base);
+      const fixed = new Set(retry.edits.map((e) => e.path));
+      edits = [...edits.filter((e) => !fixed.has(e.path)), ...retry.edits];
+      failures = failures.filter((f) => !fixed.has(f.path));
+      if (failures.length) notices.push(`Not changed: ${failures.map((f) => `${f.path} (${f.reason})`).join(', ')}.`);
+    }
+    for (const n of new Set(notices)) agentBubble('sys', '⚠ ' + esc(n));
     p.agentChat.push({ role: 'user', content: text.slice(0, 3000), display: opts.display });
     p.agentChat.push({ role: 'assistant', content: reply });
     while (p.agentChat.length > 30) p.agentChat.shift();
@@ -1722,7 +1737,7 @@ async function autoFix() {
     void runRes;
     if (!errors.length && !t.failed) { agentBubble('ai', renderMarkdown(`✅ **All green!** The app runs without errors${t.total ? ` and all ${t.total} tests pass` : ''}.`)); return { green: true, total: t.total, failed: 0, errors: 0, rounds: round }; }
     if (round > max) { agentBubble('ai', renderMarkdown(`⚠ Stopped after ${max} fix rounds. ${errors.length} error(s) and ${t.failed} failing test(s) remain — review the Problems and Tests tabs, or run the loop again.`)); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
-    const r = await agentSend(`Round ${round} of automatic fixing. Running the app and tests produced the problems below (see "Current problems", "Recent console/run output" and "Latest test results"). Find the root causes and fix them by returning complete updated files.`, { auto: true, label: `Auto-fix round ${round}`, display: `🛠 Auto-fix round ${round}: ${errors.length} error(s), ${t.failed} failing test(s)` });
+    const r = await agentSend(`Round ${round} of automatic fixing. Running the app and tests produced the problems below (see "Current problems", "Recent console/run output" and "Latest test results"). Find the root causes and fix them.`, { auto: true, label: `Auto-fix round ${round}`, display: `🛠 Auto-fix round ${round}: ${errors.length} error(s), ${t.failed} failing test(s)` });
     if (!r || !r.edits.length) { agentBubble('sys', 'The Agent made no changes — stopping.'); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
   }
   return null;
@@ -2105,6 +2120,9 @@ window.addEventListener('beforeunload', (e) => { saveNow(); if (S.agentBusy) e.p
 document.addEventListener('keydown', onGlobalKey);
 route();
 initEditor();
+if ('serviceWorker' in navigator && isSecureContext) {
+  navigator.serviceWorker.register('sw.js', { type: 'module' }).catch((e) => console.warn('Offline mode is unavailable:', e.message));
+}
 
 // expose for debugging / e2e tests
 window.devEngine = { S, run, runTests, openFile, setFS, autoFix, agentSend, checkCode, allProblems };

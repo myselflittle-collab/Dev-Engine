@@ -5,6 +5,12 @@ A Replit-style online IDE with an AI Agent that runs your code, runs your tests 
 
 <p align="center"><a href="https://myselflittle-collab.github.io/Dev-Engine/"><b>▶ Open Dev Engine</b></a></p>
 
+<p align="center"><a href="https://github.com/myselflittle-collab/Dev-Engine/actions/workflows/ci.yml"><img src="https://github.com/myselflittle-collab/Dev-Engine/actions/workflows/ci.yml/badge.svg" alt="CI status"></a></p>
+
+**Why it exists:** many people have an idea but only a tablet, a phone or an old laptop, and no budget for a cloud IDE. Dev Engine gives them one free place to go from a description to a tested, working project. Read the [vision](docs/VISION.md) and [roadmap](ROADMAP.md).
+
+> **Project status:** early stage, built by one developer. Bug reports and contributors are very welcome.
+
 ![Visual website builder with animation assistant](docs/screenshot-builder.png)
 
 ![Dev Engine workspace with the AI Agent fixing a failing test](docs/screenshot-agent.png)
@@ -50,7 +56,7 @@ Claude, ChatGPT, **Gemini (free key)**, **Groq (free tier)**, **OpenRouter (free
 | **npm & pip** | Packages panel: `npm install` any package (loaded from esm.sh), `pip install` pure-Python wheels and Pyodide packages |
 | **Test** | Built-in Jest-compatible runner (`describe/test/expect`, mocks, async) for `*.test.js/ts` and **pytest** for `test_*.py`, with a results tree |
 | **Find bugs** | Problems pane collects TypeScript/JS diagnostics, Python syntax errors, invalid JSON, broken HTML links, runtime exceptions (mapped to `file:line`) and failing tests |
-| **Fix bugs — AI Agent** | Chat with an Agent that edits your files. **Build → Test → Fix** loop runs the app + tests, sends errors to the model, applies the fix, and repeats until everything is green. Diff preview, apply/discard, "✨ Fix with Agent" on every error. Works with **Anthropic Claude, OpenAI-compatible APIs (OpenAI, OpenRouter, Groq…) or local Ollama** |
+| **Fix bugs — AI Agent** | Chat with an Agent that edits your files. **Build → Test → Fix** loop runs the app + tests, sends errors to the model, applies the fix, and repeats until everything is green. Precise edits or whole files, diff preview, apply/discard, "✨ Fix with Agent" on every error. Works with **Anthropic Claude, OpenAI-compatible APIs (OpenAI, OpenRouter, Groq…) or local Ollama** |
 | **Checkpoints** | Automatic restore points before every Agent edit, delete and restore — diff and roll back any time |
 | **Shell** | xterm.js terminal: `ls, cd, cat, echo >, mkdir, rm, mv, cp, grep, tree, run, test, python file.py, node file.js, pip/npm install`… With the backend it's a **real Linux bash** |
 | **Other languages** | C, C++, Java, Go, Rust, Bash, Ruby, PHP… via the optional backend (`server/`) |
@@ -58,13 +64,14 @@ Claude, ChatGPT, **Gemini (free key)**, **Groq (free tier)**, **OpenRouter (free
 | **Share & Deploy** | Share link (fork-able), download `.zip` or a single self-contained HTML, **push to GitHub** and **deploy to GitHub Pages** from inside the IDE |
 | **Import** | From a `.zip` or any public GitHub repository |
 | **Config** | `.devengine` (or `.replit`) file: `run = "…"`, `entry = "…"`, `runtime = "web|node|python|server"`, `test = "…"` |
+| **Offline** | After the first visit, the IDE opens and builds template apps without a connection. AI, npm packages and GitHub still need one |
 | **Extras** | Quick open (Ctrl+P), global search & replace, themes, auto-save, format on save, PWA install |
 
 <p align="center"><img src="docs/screenshot-mobile.png" alt="Dev Engine on mobile" width="820"></p>
 
 ## Quick start
 
-**Use it online:** open the GitHub Pages site above — everything runs in your browser, no account needed. Projects are saved in your browser's local storage (use *Settings → Backup* to export them).
+**Use it online:** open the GitHub Pages site above — everything runs in your browser, no account needed. Projects are saved in your browser's local storage (use *Settings → Backup* to export them). To install it, use *Add to Home Screen* on iPad/phone or the install button in your browser.
 
 **Run locally:**
 
@@ -77,7 +84,7 @@ npm start            # serves the IDE at http://localhost:8080
 ### Turn on the AI Agent
 ⚙ **Settings → AI Agent**: choose a provider and paste your API key (it is stored only in your browser and sent only to that provider).
 
-- Anthropic: model e.g. `claude-sonnet-5-5`
+- Anthropic: model e.g. `claude-sonnet-5-6`
 - OpenAI-compatible: set base URL + model (OpenAI, OpenRouter, Groq, Together…)
 - Ollama (free, local): `ollama serve`, then model e.g. `qwen2.5-coder` — start Ollama with `OLLAMA_ORIGINS=*` so the browser may call it
 
@@ -94,7 +101,7 @@ DEVENGINE_TOKEN=my-secret docker compose up --build
 Open `http://localhost:3001` (the server also serves the IDE) and set **Settings → Backend URL** to `http://localhost:3001?token=my-secret`.
 Templates for C, C++, Java, Go, Rust and Bash use it automatically; tick *"Run this project on the backend"* to run Node/Python projects natively too.
 
-> ⚠️ The backend executes whatever code the browser sends. Run it on your own machine or in Docker, and always set `DEVENGINE_TOKEN` if it is reachable by anyone else.
+> ⚠️ The backend executes whatever code the browser sends. Without `DEVENGINE_TOKEN` it accepts connections from this computer only; set a long random token to use it from another device. See [SECURITY.md](SECURITY.md).
 
 ## Keyboard shortcuts
 
@@ -119,6 +126,7 @@ js/runner.js                 webview document builder, TypeScript/JSX transpile,
 js/python.js                 Pyodide runner, pytest, syntax lint, file write-back
 js/shell.js                  browser shell over the virtual file system
 js/ai.js                     Anthropic / OpenAI-compatible streaming client, edit-block parser
+sw.js                        offline mode
 js/github.js                 import repos, push commits, enable GitHub Pages
 js/backend.js + server/      optional WebSocket backend: real PTY shell + any-language runner
 tests/                       unit tests (node --test)
@@ -142,6 +150,10 @@ Dev Engine reproduces Replit's day-to-day workflow (workspace layout, Run button
 npm test                 # front-end unit tests
 cd server && npm test    # backend tests (spawns the server, runs bash/C/shell over WebSocket)
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [ROADMAP.md](ROADMAP.md) for good first contributions. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

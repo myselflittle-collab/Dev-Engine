@@ -1,7 +1,7 @@
 {
   "name": "dev-engine",
-  "version": "1.0.0",
-  "description": "Dev Engine — a Replit-style browser IDE to build, run, test and fix software, websites and web apps.",
+  "version": "1.1.0",
+  "description": "Open-source, browser-based AI software engineering workspace: build, run, test and fix websites, web apps and software.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -9,5 +9,13 @@
     "test": "node --test tests/*.test.mjs",
     "server": "cd server && npm install && npm start"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/myselflittle-collab/Dev-Engine.git"
+  },
+  "bugs": "https://github.com/myselflittle-collab/Dev-Engine/issues",
+  "engines": {
+    "node": ">=20"
+  }
 }
