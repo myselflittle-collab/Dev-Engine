@@ -21,9 +21,9 @@
 | Part | What it does | Status |
 |---|---|---|
 | Understand → ask → plan | Turns a request into questions and a plan you approve | ✅ Working |
-| Build | Writes whole files, or precise edits to existing ones | ✅ Working |
+| Build | Writes planned files in small steps, or precise edits to existing ones; can stop and resume | ✅ Working |
 | Run | Web, JavaScript, TypeScript, React and Python in the browser | ✅ Working |
-| Test | Jest-style and pytest runners | ✅ Working |
+| Test | Jest-style and pytest runners, plus a click test that presses the buttons | ✅ Working |
 | Fix | Repeats run → test → fix until green or the round limit | ✅ Working |
 | Visual website editor | Tap-to-edit pages, animation, 3D, design assistant | ✅ Working |
 | Other languages | C, C++, Java, Go, Rust and more on a backend you host | ✅ Working (self-hosted) |

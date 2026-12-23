@@ -311,6 +311,38 @@ export function installRuntime(g, cfg) {
     } catch (err) { post({ kind: 'evalResult', error: true, text: String(err) }); }
   });
 
+  // ---- click test: use the page like a visitor and report what does nothing ----
+  g.addEventListener('message', async (e) => {
+    if (!e.data || !e.data.__de_smoke) return;
+    const doc = g.document; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const seen = (n) => { const b = n.getBoundingClientRect(); const s = g.getComputedStyle(n); return b.width > 2 && b.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+    let hits = 0;
+    g.__de_smoking = true;
+    const hit = () => { hits++; };
+    g.alert = hit; g.confirm = () => { hits++; return true; }; g.prompt = () => { hits++; return null; }; g.open = () => { hits++; return null; };
+    g.addEventListener('submit', (ev) => { hits++; if (!ev.defaultPrevented) ev.preventDefault(); });
+    const ob = new MutationObserver((l) => { hits += l.length; });
+    ob.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    const state = () => [...doc.querySelectorAll('input,textarea,select')].map((i) => i.value + i.checked).join('|') + g.scrollX + ',' + g.scrollY + g.location.hash;
+    const visual = [...doc.querySelectorAll('canvas,svg,img,video,iframe')].some(seen);
+    const blank = !visual && (doc.body.innerText || '').trim().length < 2;
+    const overflow = Math.max(0, doc.documentElement.scrollWidth - g.innerWidth);
+    const canvas = [...doc.querySelectorAll('canvas')].some(seen); // a click may only change pixels, which cannot be seen from here
+    const dead = []; let tested = 0; const done = new Set();
+    for (let n = 0; n < 30; n++) {
+      const b = [...doc.querySelectorAll('button,[role="button"],input[type="button"],input[type="submit"]')].find((x) => !done.has(x) && !x.disabled && seen(x));
+      if (!b) break;
+      done.add(b); tested++;
+      const label = (b.innerText || b.value || b.getAttribute('aria-label') || b.id || 'unnamed').trim().replace(/\s+/g, ' ').slice(0, 30);
+      await wait(0); hits = 0; const before = state();
+      try { b.click(); } catch (x) { reportError(x); }
+      await wait(70);
+      if (!hits && state() === before && !canvas) dead.push(label);
+    }
+    ob.disconnect();
+    post({ kind: 'smoke', blank, tested, dead, overflow: overflow > 4 ? overflow : 0 });
+  });
+
   // Sandboxed (opaque-origin) frames can't use Web Storage — provide in-memory shims.
   const memStorage = () => {
     const m = new Map();
@@ -465,10 +497,10 @@ export function installRuntime(g, cfg) {
       const a = e.target.closest && e.target.closest('a[href]');
       if (!a) return;
       const href = a.getAttribute('href');
-      if (!href || /^(https?:|mailto:|tel:|#|javascript:)/.test(href)) { if (/^https?:/.test(href)) { e.preventDefault(); post({ kind: 'open', url: href }); } return; }
+      if (!href || /^(https?:|mailto:|tel:|#|javascript:)/.test(href)) { if (/^https?:/.test(href)) { e.preventDefault(); if (!g.__de_smoking) post({ kind: 'open', url: href }); } return; }
       const target = g.__de_createResolver(files).norm(dirname(cfg.page || 'index.html') + '/' + href.split('#')[0].split('?')[0]);
       const page = target in files ? target : (target + '/index.html') in files ? target + '/index.html' : null;
-      if (page) { e.preventDefault(); post({ kind: 'navigate', path: page }); }
+      if (page && g.__de_smoking) e.preventDefault(); else if (page) { e.preventDefault(); post({ kind: 'navigate', path: page }); }
     }, true);
   }
 
