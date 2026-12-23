@@ -1,6 +1,8 @@
 // AI Agent: talks to Anthropic or any OpenAI-compatible API (OpenAI, OpenRouter, Groq, Ollama…)
 // using the user's own key. Keys stay in this browser's localStorage only.
 
+import { outline } from './agentplan.js';
+
 export const SYSTEM_PROMPT = `You are Dev Engine Agent, an expert software engineer inside a browser IDE (like Replit Agent).
 You can read the user's project files and change them with the blocks below.
 
@@ -157,10 +159,11 @@ export function projectContext(project, { activeFile, problems = [], consoleText
   let used = 0;
   const parts = [`Project "${project.name}" — runtime: ${project.runtime}`];
   parts.push('Files:\n' + Object.keys(project.files).map((f) => '- ' + f).join('\n'));
-  const order = Object.keys(project.files).sort((a, b) => (a === activeFile ? -1 : b === activeFile ? 1 : 0));
+  const rank = (f) => (problems.some((p) => p.file === f) ? 0 : f === activeFile ? 1 : 2); // files with problems first
+  const order = Object.keys(project.files).sort((a, b) => rank(a) - rank(b));
   for (const f of order) {
     const c = project.files[f];
-    if (used + c.length > LIMIT) { parts.push(`--- ${f} (omitted, too large) ---`); continue; }
+    if (used + c.length > LIMIT) { parts.push(`--- ${f} (outline only, too large) ---\n${outline(f, c)}`); continue; }
     used += c.length;
     parts.push(`--- ${f} ---\n${c}`);
   }

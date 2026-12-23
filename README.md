@@ -35,14 +35,17 @@ No API key is needed for the builder, the design assistant or the app templates.
 - Desktop / tablet / phone preview, undo/redo, layers, themes and Google Fonts
 - **Publish:** full-screen preview, GitHub Pages, ZIP, single HTML file, or open as code
 
-### Replit-style Agent (free, no API key)
-Type what you want (e.g. *“create an application that will upscale images”*). Like Replit Agent, it:
-1. **asks clarifying questions** (tap an answer or skip),
-2. **shows a plan** to approve or change,
-3. **builds** all the files, 4. **runs and tests** them, 5. **fixes** errors and failing tests automatically,
-6. shows the **result** with next-step buttons (improve design, add features, dark mode, deploy…).
+### The Agent
+Describe a game, tool, shop or animated website. The Agent:
+1. **asks** a few questions, and reads a GitHub project you link as a reference,
+2. **plans** the features and every file, for you to approve or change,
+3. **builds** a few files at a time, so large projects are not cut off,
+4. **runs** the app, **runs its tests** and **presses its buttons**,
+5. **fixes** errors, failing tests and buttons that do nothing, then checks again.
 
-The default AI is **free with no API key** via Puter.js (sign in to a free Puter account the first time). Pollinations is available as a no-signup backup.
+If the AI's allowance runs out, finished files are kept and **Continue building** picks up from there, with the same AI or another one. You can also paste broken code on the home screen to have it fixed.
+
+**Where the intelligence comes from:** Dev Engine does the planning steps, running, testing and checking. The thinking and code writing come from the AI you connect, so a stronger model gives better results. The default, Puter, needs a free account and has a limited free allowance.
 
 ### Connect any AI (optional)
 Claude, ChatGPT, **Gemini (free key)**, **Groq (free tier)**, **OpenRouter (free models)**, DeepSeek, Mistral, Ollama (local) or any OpenAI-compatible API — via **🔌 Connect AI**.
@@ -125,6 +128,7 @@ js/sandbox.js                runtime injected into a sandboxed iframe: console b
 js/runner.js                 webview document builder, TypeScript/JSX transpile, static checks
 js/python.js                 Pyodide runner, pytest, syntax lint, file write-back
 js/shell.js                  browser shell over the virtual file system
+js/agentplan.js              planning, build steps, prompts, click-test results
 js/ai.js                     Anthropic / OpenAI-compatible streaming client, edit-block parser
 sw.js                        offline mode
 js/github.js                 import repos, push commits, enable GitHub Pages

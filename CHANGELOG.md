@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 — 2026-12-24
+
+### Added
+- **Step-by-step building.** The Agent plans every file first, then writes them a few at a time, so games, shops, 3D scenes and rich websites are no longer cut off. A build can stop at any point and continue later, even after closing the page or changing the AI.
+- **Click test.** After building, Dev Engine presses the app's buttons. If nothing happens, or the page is blank, that is an error and the Agent fixes it.
+- **Full websites as code.** Animated, 3D, shop and booking websites are built as real projects. For other websites you choose between that and the visual editor.
+- **Paste broken code** on the home screen to have it run, fixed and tested.
+- **Reference projects.** Put a GitHub link in your request and the Agent learns style and structure from it.
+- Downloaded and deployed projects that use npm packages such as three.js now run outside Dev Engine.
+
+### Changed
+- For large projects the AI receives outlines of files that don't fit, instead of nothing.
+- Build steps no longer resend the whole chat, which saves AI allowance.
+
 ## 1.2.0 — 2026-12-24
 
 ### Fixed

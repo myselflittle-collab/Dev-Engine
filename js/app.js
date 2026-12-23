@@ -7,6 +7,7 @@ import { transpileFiles, collectPackages, buildWebDoc, buildNodeDoc, isJsTestFil
 import { runPython, testPython, lintPython, pipInstall, loadPython } from './python.js';
 import { createShell } from './shell.js';
 import { chat, chatComplete, parseEdits, resolveEdits, stripEdits, diffStats, projectContext, renderMarkdown } from './ai.js';
+import { websiteMode, repoIn, pastedCode, questionsPrompt, planPrompt, normalizePlan, buildSteps, stepPrompt, withImportMap, smokeProblems } from './agentplan.js';
 import { Backend, defaultServerCommand } from './backend.js';
 import { importRepo, pushRepo } from './github.js';
 import { openBuilder, closeBuilder } from './builder.js';
@@ -148,8 +149,13 @@ async function designSite(text, kind) {
 }
 
 async function routeRequest(text, { fromAgent } = {}) {
+  const code = pastedCode(text);
+  if (code) return openPastedCode(code, text);
   const c = classify(text);
-  if (c.type === 'website') {
+  const mode = c.type === 'website' && aiReady() ? websiteMode(text) : 'visual';
+  const how = mode === 'ask' ? await chooseWebsiteMode() : mode;
+  if (!how) return true;
+  if (c.type === 'website' && how === 'visual') {
     const { site, note } = await designSite(text, c.kind);
     const p = store.createProject({ name: site.name.replace(/[^\w.-]+/g, '-'), template: 'site', runtime: 'site', files: {} });
     p.site = site; p.prompt = text; p.designNote = note; store.saveProject(p);
@@ -157,7 +163,7 @@ async function routeRequest(text, { fromAgent } = {}) {
     location.hash = '#/site/' + p.id;
     return true;
   }
-  if ((c.type === 'app' || c.type === 'code' || (c.type === 'chat' && !fromAgent && text.trim().split(/\s+/).length >= 3 && !/^(hi|hello|hey|thanks|thank you)\b/i.test(text.trim()))) && aiReady()) {
+  if ((c.type === 'website' || c.type === 'app' || c.type === 'code' || (c.type === 'chat' && !fromAgent && text.trim().split(/\s+/).length >= 3 && !/^(hi|hello|hey|thanks|thank you)\b/i.test(text.trim()))) && aiReady()) {
     const py = /\bpython\b/i.test(text);
     const t = getTemplate(py ? 'python' : 'blank');
     const nm = (c.name && c.name !== 'My App' ? c.name : text.replace(/^(please\s+)?(create|make|build|develop|write|generate|design)\s+(me\s+)?(an?|the)?\s*/i, '').split(/\s+/).slice(0, 4).join(' ')) || 'my-app';
@@ -196,6 +202,34 @@ async function routeRequest(text, { fromAgent } = {}) {
   if (c.type === 'app') { appPickerModal(text); return true; }
   if (!fromAgent) toast('Tell me what to build — e.g. “make a website for my gym” or “build a todo app”.');
   return false;
+}
+
+/** Two honest ways to make a website. */
+function chooseWebsiteMode() {
+  const card = (v, icon, title, desc) => el('button', { class: 'tpl', style: { width: '100%' }, onclick: () => pick(v) }, el('span', { class: 'ico', style: { background: '#0079f233' } }, icon), el('span', {}, el('b', {}, title), el('small', {}, desc)));
+  let pick;
+  const chosen = new Promise((res) => { pick = (v) => { res(v); const m = $('#modal-root').lastChild; if (m) m.remove(); }; });
+  const closed = modal({ title: '🌐 What kind of website?', buttons: [{ label: 'Cancel', value: null }], body: el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+    card('code', '🚀', 'Full website, written as code', 'For animation, 3D, shops, bookings and several sections. The Agent plans it, builds it file by file and tests it. Uses more AI.'),
+    card('visual', '✏️', 'Page you edit by tapping', 'A simpler page that opens in the visual editor. Quick, and uses little AI.')) });
+  return Promise.race([chosen, closed]);
+}
+
+/** Code pasted on the home screen: make a project from it, then run, test and fix it. */
+function openPastedCode(c, text) {
+  const t = getTemplate(c.template) || getTemplate('blank');
+  const p = store.createProject({ name: 'fix-my-code', template: t.id, runtime: c.runtime, files: { [c.file]: c.code } });
+  p.prompt = text.slice(0, 500); store.saveProject(p);
+  S.pendingFix = c.ask;
+  location.hash = '#/repl/' + p.id;
+  return true;
+}
+
+async function fixPasted(ask) {
+  if (!aiReady()) { await checkCode(); toast('Connect an AI to fix the code. Problems found so far are listed here.'); return; }
+  await checkCode(); await run();
+  const r = await agentSend(`The user pasted this code and says: "${ask}"\nFind the root cause of every bug, including ones that give wrong results without an error. Fix them, explain each fix in one plain sentence, and add a small test file that proves the fixes${S.project.runtime === 'web' ? ' if the logic can be tested without the page' : ''}.`, { auto: true, label: 'Fix pasted code', display: '🔧 ' + ask });
+  if (r && r.edits.length && !r.incomplete) await autoFix();
 }
 
 function appPickerModal(text) {
@@ -389,6 +423,7 @@ function openWorkspace(p) {
   if (term) resetShell();
   if (S.autoRun) { S.autoRun = false; setTimeout(() => run(), 300); }
   if (S.pendingFlow) { const t = S.pendingFlow; S.pendingFlow = null; setTimeout(() => runAgentFlow(t), 300); }
+  if (S.pendingFix) { const t = S.pendingFix; S.pendingFix = null; setTimeout(() => fixPasted(t), 400); }
   if (S.pendingAgent) { const t = S.pendingAgent; S.pendingAgent = null; setTimeout(() => { setOut('agent'); setMobile('agent'); agentSend(t, { display: '🛠 ' + (p.prompt || 'Build the project'), label: 'Agent build', auto: true }).then(() => run()); }, 400); }
 }
 
@@ -1363,6 +1398,7 @@ function onFrameMessage(e) {
       break;
     }
     case 'clear': $('#console').innerHTML = ''; S.openLine = null; break;
+    case 'smoke': S.waiters.smoke && S.waiters.smoke(d); break;
     case 'done': S.waiters.done && S.waiters.done(d); break;
     case 'test': onTestResult(d); break;
     case 'testsDone': S.waiters.testsDone && S.waiters.testsDone(d); break;
@@ -1584,6 +1620,7 @@ function renderAgentHistory() {
     if (m.role === 'user') agentBubble('user', esc(m.display || m.content));
     else agentBubble('ai', renderMarkdown(stripEdits(m.content) || '(updated files)'));
   }
+  if (S.project.build && !S.flowBusy) showUnfinished({ path: null }, null);
 }
 
 function needKey() {
@@ -1613,7 +1650,7 @@ async function agentSend(text, opts = {}) {
   agentBubble('user', esc(opts.display || text));
   const ctx = projectContext(p, { activeFile: p.activeFile, problems: allProblems(), consoleText: S.consoleText, testText: testsAsText() });
   const history = p.agentChat.slice(-8).map((m) => ({ role: m.role, content: m.role === 'assistant' ? m.content.slice(0, 6000) : m.content.slice(0, 3000) }));
-  const messages = [...history, { role: 'user', content: `${ctx}\n\n=== Request ===\n${text}` }];
+  const messages = opts.fresh ? [{ role: 'user', content: text }] : [...history, { role: 'user', content: `${ctx}\n\n=== Request ===\n${text}` }];
   const bubble = agentBubble('ai typing', '');
   const ac = new AbortController();
   S.abort = ac;
@@ -1648,12 +1685,13 @@ async function agentSend(text, opts = {}) {
     }
     if (incomplete) notices.push(`The AI stopped before finishing${incomplete.path ? ` ${incomplete.path}` : ''}. ${incomplete.reason}`);
     for (const n of new Set(notices)) agentBubble('sys', '⚠ ' + esc(n));
-    p.agentChat.push({ role: 'user', content: text.slice(0, 3000), display: opts.display });
-    p.agentChat.push({ role: 'assistant', content: reply });
+    // keep what was said and which files changed, not whole files: they are already in the project
+    p.agentChat.push({ role: 'user', content: (opts.fresh ? opts.display : text).slice(0, 3000), display: opts.display });
+    p.agentChat.push({ role: 'assistant', content: `${stripEdits(reply)}${edits.length ? `\n\n(Changed: ${edits.map((e) => e.path).join(', ')})` : ''}`.trim() });
     while (p.agentChat.length > 30) p.agentChat.shift();
     result = { text: reply, edits, applied: false, incomplete };
     if (edits.length) {
-      const card = editsCard(edits, opts.label || 'Agent edit', () => { result.applied = true; });
+      const card = editsCard(edits, opts.label === undefined ? 'Agent edit' : opts.label, () => { result.applied = true; });
       bubble.append(card);
       if (opts.auto) { card.querySelector('.apply').click(); result.applied = true; }
     }
@@ -1682,7 +1720,7 @@ function editsCard(edits, label, onApplied) {
   const card = el('div', { class: 'edits' }, el('div', { class: 'ehead' }, status, discard, apply), ...rows);
   apply.onclick = () => {
     applyEdits(edits, label);
-    status.textContent = `✓ Applied ${edits.length} change(s) · checkpoint saved`;
+    status.textContent = `✓ Applied ${edits.length} change(s)${label ? ' · checkpoint saved' : ''}`;
     apply.remove(); discard.remove();
     onApplied && onApplied();
   };
@@ -1707,7 +1745,7 @@ function previewEdit(e) {
 
 function applyEdits(edits, label) {
   const p = S.project;
-  store.addCheckpoint(p, `Before: ${label}`);
+  if (label) store.addCheckpoint(p, `Before: ${label}`);
   let { files, folders } = { files: { ...p.files }, folders: [...p.folders] };
   for (const e of edits) {
     if (e.type === 'delete') ({ files, folders } = removePath(files, folders, e.path));
@@ -1743,6 +1781,19 @@ async function fixWithAgent(kind, info) {
   return agentSend('Fix all the problems listed under "Current problems".', { display: '✨ Fix all problems', label: 'Fix problems' });
 }
 
+/** Click the running app's buttons and return what is broken; then reload it so it starts clean. */
+async function clickTest() {
+  const frame = $('#webframe-wrap iframe');
+  if (!frame) return [];
+  const w = waitFor('smoke', 10000);
+  frame.contentWindow.postMessage({ __de_smoke: true }, '*');
+  const r = await w;
+  await new Promise((d) => setTimeout(d, 150)); // late errors
+  const found = smokeProblems(r, S.page);
+  await runWeb(S.page, { quiet: true });
+  return found;
+}
+
 /** Replit-Agent-style loop: build → test → fix, until green or max rounds. */
 async function autoFix() {
   if (!S.project) return null;
@@ -1756,13 +1807,17 @@ async function autoFix() {
     const rt = effectiveRuntime();
     await checkCode();
     const runRes = rt === 'web' || rt === 'node' || rt === 'python' || backend.connected ? await run() : { errors: [] };
+    if (rt === 'web') {
+      status.lastChild.textContent = `Round ${round}: clicking through the app…`;
+      S.problems.runtime.push(...await clickTest());
+    }
     if (S.running && rt === 'node') { await new Promise((r) => setTimeout(r, 1500)); stopRun(true); }
     const t = await runTests();
     setOut('agent');
     const errors = allProblems().filter((p) => p.severity === 'error');
     status.textContent = `Round ${round}: ${errors.length} error(s), ${t.failed}/${t.total} failing test(s)`;
     void runRes;
-    if (!errors.length && !t.failed) { agentBubble('ai', renderMarkdown(`✅ **All green!** The app runs without errors${t.total ? ` and all ${t.total} tests pass` : ''}.`)); return { green: true, total: t.total, failed: 0, errors: 0, rounds: round }; }
+    if (!errors.length && !t.failed) { agentBubble('ai', renderMarkdown(`✅ **All green!** The app runs without errors${rt === 'web' ? ', its buttons respond' : ''}${t.total ? ` and all ${t.total} tests pass` : ''}.`)); return { green: true, total: t.total, failed: 0, errors: 0, rounds: round }; }
     if (round > max) { agentBubble('ai', renderMarkdown(`⚠ Stopped after ${max} fix rounds. ${errors.length} error(s) and ${t.failed} failing test(s) remain — review the Problems and Tests tabs, or run the loop again.`)); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
     const r = await agentSend(`Round ${round} of automatic fixing. Running the app and tests produced the problems below (see "Current problems", "Recent console/run output" and "Latest test results"). Find the root causes and fix them.`, { auto: true, label: `Auto-fix round ${round}`, display: `🛠 Auto-fix round ${round}: ${errors.length} error(s), ${t.failed} failing test(s)` });
     if (!r || !r.edits.length || r.incomplete) { agentBubble('sys', !r || r.incomplete ? 'Stopped, because the AI could not finish. Your project still has the problems above.' : 'The Agent made no changes — stopping.'); return { green: false, total: t.total, failed: t.failed, errors: errors.length, rounds: round }; }
@@ -1822,6 +1877,7 @@ function showPlan(plan) {
     const card = el('div', { class: 'msg ai plancard' },
       el('div', { html: renderMarkdown(`📋 **Plan: ${esc(plan.name || 'Your app')}**\n${esc(plan.summary || '')}`) }),
       el('ul', {}, (plan.features || []).map((f) => el('li', {}, f))),
+      plan.files ? el('div', { class: 'small muted' }, `${plan.files.length} files: ${plan.files.map((f) => f.path).join(', ')}`) : null,
       plan.stack ? el('div', { class: 'small muted' }, `Tech: ${plan.stack === 'python' ? 'Python' : 'HTML, CSS & JavaScript (runs in the browser)'}${plan.tests !== false ? ' · with automated tests' : ''}`) : null,
       tweak,
       el('div', { class: 'qbtns' },
@@ -1839,66 +1895,80 @@ async function runAgentFlow(request) {
   S.flowBusy = true;
   agentBubble('user', esc(request));
   const prog = progressCard();
+  const p = S.project;
   try {
     prog.set(0, 'run');
-    const q = await aiJSON(`A user asked a coding agent (like Replit Agent) to build: "${request}".
-The app will run in a web browser (HTML/CSS/JavaScript) unless the user asked for Python.
-List at most 3 short clarifying questions whose answers would really change what gets built (features, style, inputs). Each needs 2-4 short suggested answers. If the request is already clear, return an empty list.
-JSON: {"questions":[{"q":"...","options":["...","..."]}]}`, { questions: [] });
+    const reference = await readReference(request);
+    const q = await aiJSON(questionsPrompt(request, reference), { questions: [] });
     prog.set(0, 'done');
     let answers = [];
-    if (q.questions && q.questions.length) { prog.set(1, 'run'); answers = await askQuestions(q.questions.slice(0, 3)); prog.set(1, 'done'); } else prog.set(1, 'skip');
+    const qs = (Array.isArray(q.questions) ? q.questions : []).filter((x) => x && x.q).slice(0, 3);
+    if (qs.length) { prog.set(1, 'run'); answers = await askQuestions(qs); prog.set(1, 'done'); } else prog.set(1, 'skip');
     prog.set(2, 'run');
     const qa = answers.map((x) => `- ${x.q} → ${x.a}`).join('\n');
-    let plan = await aiJSON(`Plan this app for a coding agent.
-Request: "${request}"
-${qa ? 'User answers:\n' + qa : ''}
-Default to a browser app (index.html, style.css, app.js + logic.js with pure functions + logic.test.js Jest-style tests) unless Python was asked for (then main.py + logic module + test_*.py pytest tests).
-JSON: {"name":"short app name","summary":"1-2 sentences","stack":"web"|"python","features":["5-8 concrete features"],"tests":true}`, { name: 'My App', summary: request, stack: /python/i.test(request) ? 'python' : 'web', features: [request], tests: true });
+    let plan = normalizePlan(await aiJSON(planPrompt(request, qa, reference), null), request);
     prog.set(2, 'done');
-    let approval = await showPlan(plan);
-    if (approval.change) {
-      plan = { ...plan, features: [...(plan.features || []), approval.change] };
-      agentBubble('sys', 'Plan updated with your change.');
-    }
-    // set runtime by stack
-    const p = S.project;
-    if (plan.stack === 'python' && p.runtime !== 'python') { p.runtime = 'python'; p.template = 'python'; }
-    if (plan.stack !== 'python' && p.runtime !== 'web') { p.runtime = 'web'; p.template = 'html'; }
-    if (plan.name) { p.name = String(plan.name).replace(/[^\w.-]+/g, '-').slice(0, 40) || p.name; $('#repl-name').value = p.name; }
+    const approval = await showPlan(plan);
+    if (approval.change) { plan = { ...plan, features: [...plan.features, approval.change] }; agentBubble('sys', 'Plan updated with your change.'); }
+    if (S.project !== p) return;
+    p.runtime = plan.stack === 'python' ? 'python' : 'web'; p.template = plan.stack === 'python' ? 'python' : 'html';
+    p.name = plan.name.replace(/[^\w.-]+/g, '-').slice(0, 40) || p.name; $('#repl-name').value = p.name;
+    store.addCheckpoint(p, 'Before: Agent build');
+    setFS({ files: plan.stack === 'python' ? {} : { 'index.html': p.files['index.html'] || '' }, folders: [] });
+    p.build = { request, qa, plan, done: [] };
     saveNow();
-    prog.set(3, 'run');
-    const spec = `Build this ${plan.stack === 'python' ? 'Python' : 'browser (HTML/CSS/JavaScript)'} app from scratch, replacing any starter files.
-Original request: ${request}
-${qa ? 'User answers:\n' + qa + '\n' : ''}Plan: ${plan.summary || ''}
-Features:\n${(plan.features || []).map((f) => '- ' + f).join('\n')}
-
-Requirements:
-- ${plan.stack === 'python' ? 'main.py is the entry point; put core logic in a separate module and pytest tests in test_*.py.' : 'index.html loads style.css and app.js (<script type="module" src="app.js">). Put pure, testable logic in logic.js (ES module exports) and Jest-style tests (describe/test/expect) in logic.test.js. Do not use any build step; npm packages may be imported by bare name (they load from esm.sh).'}
-- Polished, modern, responsive UI that works on iPad and phones (touch friendly), with smooth subtle animations.
-- Handle errors and edge cases gracefully; no placeholder code or TODOs.
-- Everything must run without errors and all tests must pass.`;
-    const r = await agentSend(spec, { auto: true, label: 'Agent build', display: '🔨 Building: ' + (plan.name || request) });
-    if (!r || !r.edits.length) { prog.set(3, 'fail'); agentBubble('ai', renderMarkdown('⚠ The AI did not return any files. Tap **🔁 Try again** or rephrase your request.')).append(el('button', { class: 'btn sm primary', style: { marginTop: '6px' }, onclick: () => runAgentFlow(request) }, '🔁 Try again')); return; }
-    if (r.incomplete) { prog.set(3, 'fail'); showUnfinished(r.incomplete, spec, prog, plan); return; }
-    await finishBuild(prog, plan);
+    await continueBuild(prog);
   } catch (e) {
     agentBubble('ai', renderMarkdown(`⚠ ${esc(e.message || String(e))}`)).append(el('button', { class: 'btn sm primary', style: { marginTop: '6px' }, onclick: () => runAgentFlow(request) }, '🔁 Try again'), el('button', { class: 'btn sm', style: { marginTop: '6px', marginLeft: '6px' }, onclick: () => connectAIModal() }, '🔌 Change AI'));
   } finally { S.flowBusy = false; }
 }
 
-/** The AI stopped part-way: say so plainly and offer to carry on from the files that were saved. */
-function showUnfinished(inc, spec, prog, plan) {
-  const card = agentBubble('ai', renderMarkdown(`⏸ **${esc(plan.name || 'Your app')} is not finished yet.** The AI stopped${inc.path ? ` while writing \`${esc(inc.path)}\`` : ''}, so the app will not work properly. The finished files are saved.\n\nConnect another AI if your allowance is used up, then tap **Continue building**.`));
-  const go = el('button', { class: 'btn sm primary' }, '▶ Continue building');
-  go.onclick = async () => {
-    if (S.agentBusy) return toast('Agent is busy…');
-    go.disabled = true;
-    prog.set(3, 'run');
-    const r = await agentSend(`Finish building this app. Some files already exist in the project: keep them unless they need a fix. Create every file that is still missing${inc.path ? `, starting with ${inc.path}` : ''}.\n\n${spec}`, { auto: true, label: 'Continue build', display: '▶ Continue building' });
-    if (!r || r.incomplete || !r.edits.length) { prog.set(3, 'fail'); return showUnfinished((r && r.incomplete) || inc, spec, prog, plan); }
+/** If the request links a GitHub repository, read its main files as a style and structure reference. */
+async function readReference(request) {
+  const url = repoIn(request);
+  if (!url) return '';
+  agentBubble('sys', '📖 Reading the reference project…');
+  try {
+    const { files, description } = await importRepo(url, S.settings.githubToken);
+    const score = (f) => (/readme/i.test(f) ? 0 : /\.(css|scss)$/.test(f) ? 1 : /index\.html|app\.|main\.|page\.|home/i.test(f) ? 2 : 3);
+    let out = `${description}\nFiles: ${Object.keys(files).slice(0, 150).join(', ')}`;
+    for (const f of Object.keys(files).sort((a, b) => score(a) - score(b))) { if (out.length > 22000) break; if (/lock|\.svg$|\.json$/.test(f)) continue; out += `\n--- ${f} ---\n${files[f].slice(0, 5000)}`; }
+    return out;
+  } catch (e) { agentBubble('sys', `⚠ I could not read that project (${esc(e.message)}). A private repository needs a GitHub token in Settings.`); return ''; }
+}
+
+/** Write the files that are still missing, a few at a time. Safe to stop and resume at any point. */
+async function continueBuild(prog) {
+  const p = S.project; const b = p.build; const { plan } = b;
+  S.flowBusy = true;
+  prog.set(3, 'run');
+  try {
+    for (let pass = 0; pass < 2; pass++) { // the second pass picks up files the AI forgot
+      const steps = buildSteps(plan.files.filter((f) => !b.done.includes(f.path)), plan.files.length);
+      for (const [i, step] of steps.entries()) {
+        const text = stepPrompt({ ...b, plan, step, index: i + 1, total: steps.length, files: Object.fromEntries(Object.entries(p.files).filter(([f]) => b.done.includes(f))) });
+        const r = await agentSend(text, { auto: true, fresh: true, label: null, display: `🔨 ${steps.length > 1 ? `Step ${i + 1} of ${steps.length}: ` : 'Building '}${step.map((f) => f.path).join(', ')}` });
+        if (S.project !== p) return;
+        for (const e of (r && r.edits) || []) if (e.type === 'write' && !b.done.includes(e.path)) b.done.push(e.path);
+        saveNow();
+        if (!r || r.incomplete) { prog.set(3, 'fail'); showUnfinished((r && r.incomplete) || { path: step[0].path }, prog); return; }
+      }
+      if (plan.files.every((f) => b.done.includes(f.path))) break;
+    }
+    const missing = plan.files.filter((f) => !b.done.includes(f.path));
+    if (missing.length) { prog.set(3, 'fail'); showUnfinished({ path: missing[0].path }, prog); return; }
+    delete p.build; saveNow();
     await finishBuild(prog, plan);
-  };
+  } finally { S.flowBusy = false; }
+}
+
+/** The AI stopped part-way: say so plainly and offer to carry on from the files that were saved. */
+function showUnfinished(inc, prog) {
+  const { plan, done } = S.project.build;
+  const left = plan.files.filter((f) => !done.includes(f.path)).map((f) => f.path);
+  const card = agentBubble('ai', renderMarkdown(`⏸ **${esc(plan.name)} is not finished yet.** ${plan.files.length - left.length} of ${plan.files.length} files are written and saved${inc.path ? `; the AI stopped at \`${esc(inc.path)}\`` : ''}. Still to write: ${left.map(esc).join(', ')}.\n\nIf your AI allowance is used up, connect another AI first. Then tap **Continue building**.`));
+  const go = el('button', { class: 'btn sm primary' }, '▶ Continue building');
+  go.onclick = () => { if (S.agentBusy || S.flowBusy) return toast('Agent is busy…'); go.disabled = true; let pr = prog; if (!pr) { pr = progressCard(); [0, 1, 2].forEach((i) => pr.set(i, 'done')); } return continueBuild(pr); };
   card.append(el('div', { class: 'qbtns' }, go, el('button', { class: 'btn sm', onclick: () => connectAIModal() }, '🔌 Change AI')));
   $('#agent-msgs').scrollTop = $('#agent-msgs').scrollHeight;
 }
@@ -2059,7 +2129,7 @@ async function shareRepl() {
 async function exportZip(p) {
   if (!window.JSZip) return toast('ZIP library not loaded', 'err');
   const zip = new window.JSZip();
-  for (const [f, c] of Object.entries(p.files)) zip.file(`${p.name}/${f}`, c);
+  for (const [f, c] of Object.entries(withImportMap(p.files, collectPackages(p)))) zip.file(`${p.name}/${f}`, c);
   for (const d of p.folders || []) zip.folder(`${p.name}/${d}`);
   download(`${p.name}.zip`, await zip.generateAsync({ type: 'blob' }));
 }
@@ -2103,7 +2173,7 @@ async function githubModal(pages, filesOverride, repoName) {
   const t = el('div', { class: 'toast' }, el('span', { class: 'spinner' }), ' Starting…');
   $('#toasts').append(t);
   try {
-    const files = filesOverride ? { ...filesOverride } : { ...p.files };
+    const files = filesOverride ? { ...filesOverride } : pages ? withImportMap({ ...p.files }, collectPackages(p)) : { ...p.files };
     if (pages && !filesOverride) {
       // ensure index.html exists at the root for Pages
       if (!('index.html' in files) && S.page in files) files['index.html'] = files[S.page];

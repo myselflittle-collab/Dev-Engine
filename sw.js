@@ -10,7 +10,7 @@ export const SHELL = [
   './', 'index.html', 'manifest.webmanifest',
   'css/app.css', 'css/builder.css',
   'assets/logo.svg', 'assets/icon-180.png', 'assets/icon-192.png', 'assets/icon-512.png',
-  ...['ai', 'app', 'appgen', 'assistant', 'backend', 'builder', 'github', 'media', 'python', 'runner', 'sandbox', 'shell', 'sitegen', 'sitebrief', 'siterender', 'store', 'templates', 'ui', 'vfs'].map((f) => `js/${f}.js`),
+  ...['agentplan', 'ai', 'app', 'appgen', 'assistant', 'backend', 'builder', 'github', 'media', 'python', 'runner', 'sandbox', 'shell', 'sitegen', 'sitebrief', 'siterender', 'store', 'templates', 'ui', 'vfs'].map((f) => `js/${f}.js`),
   'apps/_base.css',
   ...['todo', 'calculator', 'expense', 'tictactoe'].flatMap((id) => app(id, true)),
   ...['notes', 'quiz', 'timer', 'weather', 'snake', 'password', 'converter', 'drawing', 'kanban'].flatMap((id) => app(id, false)),
