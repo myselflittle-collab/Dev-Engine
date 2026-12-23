@@ -11,7 +11,15 @@ export function section(type, name, opts = {}) {
 
 export const FONTS = ['Poppins', 'Inter', 'Montserrat', 'Playfair Display', 'Lora', 'Nunito', 'Raleway', 'Space Grotesk', 'DM Sans', 'Merriweather', 'Pacifico', 'Bebas Neue', 'Roboto', 'Noto Sans Oriya'];
 
-const pic = (seed, w = 800, h = 600) => `https://picsum.photos/seed/${seed}/${w}/${h}`;
+const hash = (s) => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.codePointAt(0), 16777619); return h >>> 0; };
+
+/** An illustration about the subject (an inline SVG), used until the owner adds real photos. */
+export function artwork(emoji, theme, seed = '', label = '') {
+  const x = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const h = hash(seed + emoji); const n = (i, m) => (h >>> i) % m;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"><defs><linearGradient id="g" gradientTransform="rotate(${n(0, 90)})"><stop stop-color="${theme.primary}"/><stop offset="1" stop-color="${theme.accent}"/></linearGradient></defs><rect width="800" height="600" fill="url(#g)"/><g fill="#fff" opacity=".16"><circle cx="${n(3, 800)}" cy="${n(5, 600)}" r="${120 + n(7, 120)}"/><circle cx="${n(9, 800)}" cy="${n(11, 600)}" r="${60 + n(13, 120)}"/></g><circle cx="400" cy="${label ? 260 : 300}" r="170" fill="#fff" opacity=".88"/><text x="400" y="${label ? 325 : 365}" font-size="180" text-anchor="middle">${x(emoji)}</text>${label ? `<text x="400" y="530" font-size="46" font-family="sans-serif" font-weight="700" fill="#fff" stroke="#0008" stroke-width="6" paint-order="stroke" text-anchor="middle">${x(label.slice(0, 30))}</text>` : ''}</svg>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(svg).replace(/%20/g, ' ').replace(/%3D/g, '=').replace(/%3A/g, ':').replace(/%2F/g, '/');
+}
 
 export const KINDS = {
   business: {
@@ -36,7 +44,7 @@ export const KINDS = {
     about: 'Our certified veterinarians treat every pet like our own — with patience, kindness and modern care.', cta: 'Book an appointment',
   },
   portfolio: {
-    label: 'Portfolio', emoji: '🎨', words: ['portfolio', 'designer', 'photographer', 'artist', 'personal', 'resume', 'cv', 'freelance', 'developer', 'my work'],
+    label: 'Portfolio', emoji: '🎨', words: ['portfolio', 'designer', 'photographer', 'photography', 'artist', 'personal', 'resume', 'cv', 'freelance', 'developer', 'my work'],
     theme: { primary: '#7c3aed', accent: '#22d3ee', bg: '#0b0b12', text: '#f4f4f5', font: 'Inter', headingFont: 'Space Grotesk', radius: 14 },
     headline: "Hi, I'm a designer & developer", sub: 'I craft beautiful, fast and user-friendly digital experiences.',
     services: [['🎯', 'UI/UX Design', 'Interfaces people love to use.'], ['💻', 'Web Development', 'Modern, responsive websites and apps.'], ['✨', 'Branding', 'Logos and identities that stand out.']],
@@ -126,7 +134,7 @@ export function detectKind(text) {
   let best = 'business'; let score = 0;
   for (const [k, v] of Object.entries(KINDS)) {
     for (const w of v.words) {
-      const re = new RegExp(`[^a-z]${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+      const re = new RegExp(`[^a-z]${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:s|es|ing|er|ers|ant|ants|ation|y|therapy)?[^a-z]`, 'i');
       if (re.test(t) && w.length > score) { best = k; score = w.length; }
     }
   }
@@ -179,7 +187,7 @@ export const SECTION_LIBRARY = {
     label: 'About', icon: '📖', make: (name, k) => section('about', 'About', {
       layout: 'split', style: { padY: 90, bgAlt: true },
       elements: [
-        el('image', { src: pic(`${k.label.split(' ')[0]}-about`), alt: 'About us' }, { radius: 24, col: 0, shadow: true }, { in: 'from-left', dur: 1 }),
+        el('image', { src: artwork(k.emoji, k.theme, name + 'about'), alt: `About ${name}` }, { radius: 24, col: 0, shadow: true }, { in: 'from-left', dur: 1 }),
         el('heading', { text: `About ${name}`, level: 2 }, { col: 1 }, { in: 'from-right' }),
         el('text', { text: k.about }, { col: 1, fontSize: 18, opacity: 0.85 }, { in: 'from-right', delay: 0.15 }),
         el('stats', { items: [['10+', 'Years'], ['5k+', 'Happy customers'], ['4.9★', 'Rating']] }, { col: 1 }, { in: 'fade-up', delay: 0.3 }),
@@ -191,7 +199,7 @@ export const SECTION_LIBRARY = {
       layout: 'grid3', style: { padY: 90 },
       elements: [
         el('heading', { text: 'Gallery', level: 2 }, { align: 'center', span: true }, { in: 'fade-up' }),
-        ...[1, 2, 3, 4, 5, 6].map((i) => el('image', { src: pic(`${k.label.split(' ')[0]}-${i}`, 600, 450), alt: `Photo ${i}` }, { radius: 16 }, { in: 'zoom-in', delay: 0.08 * i, hover: 'grow' })),
+        ...[...k.services, ...k.services].map(([icon, title], i) => el('image', { src: artwork(i < 3 ? icon : k.emoji, k.theme, name + i, i < 3 ? title : ''), alt: i < 3 ? title : `${name} photo ${i + 1}` }, { radius: 16 }, { in: 'zoom-in', delay: 0.08 * i, hover: 'grow' })),
       ],
     }),
   },
@@ -296,20 +304,62 @@ export const ELEMENT_LIBRARY = [
   ['map', '🗺️', 'Map', () => el('map', { query: 'Bhubaneswar, Odisha' }, { radius: 16 }, { in: 'fade-up' })],
 ];
 
+/** What the website is about: "make a website about old temples of Odisha" → "old temples of Odisha". */
+export function extractTopic(text) {
+  const m = String(text).match(/\b(?:web ?site|web ?page|landing ?page|home ?page|site|page|blog)\s+(?:for|about|on|of)\s+(?:(?:my|our|an?|the)\s+)?([^.,!?\n]+)/i)
+    || String(text).match(/\b(?:make|create|build|design|generate)\s+(?:me\s+)?(?:(?:an?|the|my|our)\s+)?([^.,!?\n]+?)\s+(?:web ?site|web ?page|landing ?page|home ?page|site|blog)\b/i);
+  if (!m) return '';
+  const t = m[1].replace(/\s+(?:called|named|titled|with|using|that|which|in an?|having|and make)\b.*$/i, '').trim();
+  return /^(simple|new|nice|good|beautiful|modern|professional|cool|full|3d|website)?$/i.test(t) ? '' : t.slice(0, 60);
+}
+
+/** Looks people ask for by name. */
+export const STYLES = [
+  [/ghibli|paper|parchment|hand[- ]?drawn|storybook|watercolou?r/i, { primary: '#5b7f5a', accent: '#d98e4a', bg: '#f6edd9', text: '#3d3325', font: 'Nunito', headingFont: 'Lora', radius: 18 }],
+  [/neon|cyber|futuristic|sci-?fi/i, { primary: '#a855f7', accent: '#22d3ee', bg: '#090314', text: '#f5f3ff', font: 'Inter', headingFont: 'Space Grotesk', radius: 6 }],
+  [/luxury|luxurious|elegant|premium|royal/i, { primary: '#b8963e', accent: '#7f1d1d', bg: '#12100c', text: '#f5efe0', font: 'Lora', headingFont: 'Playfair Display', radius: 2 }],
+  [/vintage|retro|classic|old[- ]?school/i, { primary: '#a4452c', accent: '#d9a441', bg: '#f7ecd6', text: '#3b2417', font: 'Merriweather', headingFont: 'Playfair Display', radius: 4 }],
+  [/playful|kids|children|cartoon|colou?rful/i, { primary: '#e0439b', accent: '#fbbf24', bg: '#fff9e8', text: '#372554', font: 'Nunito', headingFont: 'Pacifico', radius: 28 }],
+  [/nature|eco|organic|forest|garden|farm/i, { primary: '#2f7d4f', accent: '#d9a441', bg: '#f5f8ef', text: '#1d3325', font: 'Nunito', headingFont: 'Lora', radius: 18 }],
+  [/minimal|clean|simple/i, { primary: '#18181b', accent: '#a1a1aa', bg: '#ffffff', text: '#18181b', font: 'Inter', headingFont: 'Inter', radius: 0 }],
+  [/\bdark\b|\bblack\b/i, { bg: '#0c0c10', text: '#f4f4f5' }],
+];
+const COLOUR_WORDS = { red: '#dc2626', orange: '#ea580c', yellow: '#ca8a04', gold: '#b8963e', green: '#16a34a', teal: '#0d9488', blue: '#2563eb', navy: '#1e3a8a', purple: '#9333ea', pink: '#db2777', brown: '#92400e', maroon: '#7f1d1d' };
+const SECTION_ASKS = { pricing: /pric|plans?\b|package/i, video: /video/i, testimonials: /testimonial|review/i, gallery: /galler|photo/i };
+
 /** Create a full website from a prompt like "make a website for my bakery called Sweet Crumbs". */
 export function generateSite(prompt = '', forcedKind) {
   const kind = forcedKind || detectKind(prompt);
   let k = KINDS[kind];
   const prod = PRODUCTS.find(([re]) => re.test(prompt));
   if (prod) k = { ...k, emoji: prod[1], headline: prod[2], sub: prod[3] };
-  const name = extractName(prompt) || defaultName(kind);
+  // use what the prompt says about the subject, the look and the sections
+  const topic = extractTopic(prompt);
+  const generic = kind === 'business' && !prod && !KINDS.business.words.some((w) => prompt.toLowerCase().includes(w));
+  if (topic && generic) {
+    const T = topic[0].toUpperCase() + topic.slice(1);
+    k = { ...k, emoji: '✨', headline: T, sub: `Everything about ${topic}, in one place.`, about: `Tell visitors what makes ${topic} special. Tap this text to write your own.`, cta: 'Get in touch',
+      services: [['📖', 'Our story', `How it began and what ${topic} means to us.`], ['⭐', 'Highlights', 'The best things to see and know.'], ['💬', 'Join in', 'Ask a question or take part.']] };
+  }
+  const theme = { ...k.theme };
+  const look = STYLES.find(([re]) => re.test(prompt));
+  if (look) Object.assign(theme, look[1]);
+  const colour = Object.keys(COLOUR_WORDS).find((c) => new RegExp(`\\b${c}\\b`, 'i').test(prompt));
+  if (colour) theme.primary = COLOUR_WORDS[colour];
+  k = { ...k, theme };
+  const name = extractName(prompt) || (topic && generic ? topic.split(/\s+/).slice(0, 4).join(' ').replace(/\b\w/g, (c) => c.toUpperCase()) : defaultName(kind));
   const order = ['navbar', 'hero', 'features', 'about', 'gallery', 'testimonials', ...(['business', 'fitness', 'education', 'tech', 'salon'].includes(kind) ? ['pricing'] : []), 'cta', 'contact', 'footer'];
+  for (const [s, re] of Object.entries(SECTION_ASKS)) if (re.test(prompt) && !order.includes(s)) order.splice(order.indexOf('cta'), 0, s);
   const site = {
     version: 1, name, kind, emoji: k.emoji,
     theme: { ...k.theme },
     seo: { title: name, description: k.sub },
     sections: order.map((s) => SECTION_LIBRARY[s].make(name, k)),
   };
+  if (topic && generic) { // no invented numbers or reviews for a subject we know nothing about
+    if (!SECTION_ASKS.testimonials.test(prompt)) site.sections = site.sections.filter((x) => x.type !== 'testimonials');
+    for (const x of site.sections) x.elements = x.elements.filter((e) => e.kind !== 'stats');
+  }
   if (is3D(prompt)) make3D(site);
   return site;
 }

@@ -19,7 +19,7 @@ A Replit-style online IDE with an AI Agent that runs your code, runs your tests 
 
 Type what you want on the home screen:
 
-- **“Make a website for my pet clinic called PetHealer”** → opens the **visual website builder** with a complete, editable, animated website (12 business types: café, clinic, gym, salon, shop, portfolio, wedding, travel, startup…)
+- **“Make a website for my pet clinic called PetHealer”** → the connected AI designs a site from your description and opens it in the **visual website builder**. Without an AI you get an editable, animated template (12 business types: café, clinic, gym, salon, shop, portfolio, wedding, travel, startup…)
 - **“Build a todo app”**, “expense tracker”, “snake game”, “weather app”, “calculator”, “quiz”, “kanban”, “drawing pad”… → generates a **working app** with code and unit tests
 - Anything else → with an AI connected, the Agent builds it from scratch
 

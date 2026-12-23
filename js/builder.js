@@ -30,7 +30,7 @@ export async function openBuilder(project, deps) {
   renderLeft(); renderRight();
   renderChat();
   if (!B.chat.length) {
-    botSay(`🎉 **${esc(B.site.name)}** is ready! Tap anything on the page to edit it — text, images, videos, buttons, colours.\n\nTell me how to animate it, for example:\n• *animate the hero with bounce*\n• *make buttons pulse*\n• *typewriter title*\n• *add floating bubbles*\n\nType **help** for everything I understand.`);
+    botSay(`🎉 **${esc(B.site.name)}** is ready!${project.designNote ? `\n\n${project.designNote}\n\n` : ' '} Tap anything on the page to edit it — text, images, videos, buttons, colours.\n\nTell me how to animate it, for example:\n• *animate the hero with bounce*\n• *make buttons pulse*\n• *typewriter title*\n• *add floating bubbles*\n\nType **help** for everything I understand.`);
   }
   if (innerWidth < 760) setMobilePanel(null);
 }

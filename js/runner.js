@@ -143,6 +143,15 @@ export function staticChecks(files) {
         out.push({ file: p, line, col, severity: 'error', message: 'Invalid JSON: ' + e.message, source: 'json' });
       }
     }
+    if (/^\.(m?js|jsx|tsx?)$/.test(ext)) {
+      c.split('\n').forEach((l, i) => {
+        const m = l.match(/^\s*(?:import|export)\b[^'"]*['"](\.{1,2}\/[^'"]+)['"]/) || l.match(/^\s*\}\s*from\s*['"](\.{1,2}\/[^'"]+)['"]/);
+        if (!m) return;
+        const t = resolveRelative(p, m[1]);
+        const found = ['', '.js', '.mjs', '.ts', '.tsx', '.jsx', '.json', '/index.js', '/index.ts', '/index.tsx'].some((x) => (t + x) in files) || (t.replace(/\.js$/, '.ts') in files) || (t.replace(/\.jsx?$/, '.tsx') in files);
+        if (!found) out.push({ file: p, line: i + 1, col: 1, severity: 'error', message: `Imported file "${m[1]}" does not exist`, source: 'import' });
+      });
+    }
     if (ext === '.html' || ext === '.htm') {
       const lines = c.split('\n');
       lines.forEach((l, i) => {
@@ -151,7 +160,7 @@ export function staticChecks(files) {
           if (!isLocal(u) || /^(\/$|\.\/?$)/.test(u)) continue;
           if (/\.(png|jpe?g|gif|webp|ico|mp4|mp3|woff2?|ttf)$/i.test(u)) continue;
           const t = resolveRelative(p, u);
-          if (!(t in files) && !((t + '/index.html') in files)) out.push({ file: p, line: i + 1, col: m.index + 1, severity: 'warning', message: `Referenced file "${u}" does not exist`, source: 'html' });
+          if (!(t in files) && !((t + '/index.html') in files)) out.push({ file: p, line: i + 1, col: m.index + 1, severity: /<(script|link)\b[^>]*$/i.test(l.slice(0, m.index)) ? 'error' : 'warning', message: `Referenced file "${u}" does not exist`, source: 'html' });
         }
       });
       const opens = (c.match(/<(div|section|main|ul|ol|table|form|header|footer|nav)\b/gi) || []).length;
