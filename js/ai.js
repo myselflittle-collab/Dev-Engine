@@ -2,18 +2,31 @@
 // using the user's own key. Keys stay in this browser's localStorage only.
 
 export const SYSTEM_PROMPT = `You are Dev Engine Agent, an expert software engineer inside a browser IDE (like Replit Agent).
-You can read the user's project files and you change them by returning COMPLETE file contents.
+You can read the user's project files and change them with the blocks below.
 
-When you change or create files, output each one in exactly this format:
+To create a file, or rewrite most of one, output its COMPLETE content:
 
 <<<FILE path/to/file.ext
 ...the entire new file content...
 >>>
 
+To make a small change in an existing file, output only the changed parts:
+
+<<<EDIT path/to/file.ext
+<<<<<<< SEARCH
+exact existing lines
+=======
+replacement lines
+>>>>>>> REPLACE
+>>>
+
+Each SEARCH text must match the file exactly and appear in it only once (include a few surrounding lines). One EDIT block may hold several SEARCH/REPLACE pairs.
+
 To delete a file output: <<<DELETE path/to/file.ext>>>
 
 Rules:
-- Always output the full file, never partial snippets or "..." placeholders, inside FILE blocks.
+- Prefer EDIT for small changes to large files; use FILE for new files and rewrites.
+- Inside FILE blocks always output the full file, never partial snippets or "..." placeholders.
 - Keep explanations short (a few sentences or bullets) before the file blocks.
 - Fix the root cause of errors and failing tests. Do not delete or weaken tests to make them pass unless they are clearly wrong.
 - Preserve the project's language, style and structure.
@@ -23,7 +36,7 @@ Rules:
 export const AI_PROVIDERS = {
   puter: { id: 'puter', label: 'Free AI (Puter)', icon: '⚡', desc: 'Claude/GPT/Gemini — no key, sign in once', model: 'claude-sonnet-4-6', baseUrl: '', keyUrl: 'https://puter.com', free: true, nokey: true, note: 'No API key needed. The first time, a Puter window asks you to sign in or create a free account; usage is covered by your own Puter account (free allowance).' },
   pollinations: { id: 'pollinations', label: 'Pollinations', icon: '🌸', desc: 'Free, no signup (slow, rate-limited)', model: 'openai', baseUrl: 'https://text.pollinations.ai/openai', keyUrl: 'https://pollinations.ai', free: true, nokey: true, note: 'No signup. Anonymous use is rate-limited (about 1 request every 15 s) and quality is lower — good as a backup.' },
-  anthropic: { id: 'anthropic', label: 'Claude', icon: '🟠', desc: 'Anthropic — best for coding', model: 'claude-sonnet-5-5', baseUrl: '', keyUrl: 'https://console.anthropic.com/settings/keys' },
+  anthropic: { id: 'anthropic', label: 'Claude', icon: '🟠', desc: 'Anthropic — best for coding', model: 'claude-sonnet-5-6', baseUrl: '', keyUrl: 'https://console.anthropic.com/settings/keys' },
   openai: { id: 'openai', label: 'ChatGPT', icon: '🟢', desc: 'OpenAI GPT models', model: 'gpt-5.4-mini', baseUrl: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys' },
   gemini: { id: 'gemini', label: 'Gemini', icon: '🔵', desc: 'Google — free key, no card', model: 'gemini-2.5-flash', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyUrl: 'https://aistudio.google.com/apikey', free: true, note: 'Google AI Studio gives a free Gemini key (no credit card). Free-tier prompts may be used by Google to improve products.' },
   groq: { id: 'groq', label: 'Groq', icon: '⚡', desc: 'Very fast open models', model: 'openai/gpt-oss-120b', baseUrl: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', free: true, note: 'Groq has a free tier with rate limits (no credit card).' },
@@ -39,7 +52,9 @@ export function aiReady(settings) {
   return !!(ai.apiKey || ai.provider === 'ollama' || (AI_PROVIDERS[ai.provider] && AI_PROVIDERS[ai.provider].nokey));
 }
 
-/** Parse <<<FILE ...>>> and <<<DELETE ...>>> blocks from model output. */
+const EDIT_BLOCK = '<<<EDIT[ \\t]+([^\\n]+?)[ \\t]*\\n([\\s\\S]*?)\\n>>>[ \\t]*(?=\\n|$)';
+
+/** Parse <<<FILE ...>>>, <<<EDIT ...>>> and <<<DELETE ...>>> blocks from model output. */
 export function parseEdits(text) {
   const edits = [];
   const re = /<<<FILE\s+([^\n]+?)\s*\n([\s\S]*?)\n?>>>(?=\s*(?:\n|$|<<<))/g;
@@ -51,15 +66,53 @@ export function parseEdits(text) {
     if (fence) content = fence[1];
     edits.push({ type: 'write', path: m[1].trim().replace(/^\.?\//, ''), content: content.endsWith('\n') ? content : content + '\n' });
   }
+  const ed = new RegExp(EDIT_BLOCK, 'g');
+  while ((m = ed.exec(text))) {
+    const changes = [...m[2].matchAll(/^<{7} SEARCH[ \t]*\n([\s\S]*?)^={7}[ \t]*\n([\s\S]*?)^>{7} REPLACE[ \t]*$/gm)].map((c) => ({ search: c[1], replace: c[2] }));
+    edits.push({ type: 'edit', path: m[1].trim().replace(/^\.?\//, ''), changes });
+  }
   const del = /<<<DELETE\s+([^\n>]+?)\s*>>>/g;
   while ((m = del.exec(text))) edits.push({ type: 'delete', path: m[1].trim().replace(/^\.?\//, '') });
   return edits;
+}
+
+/**
+ * Turn 'edit' items into full-file 'write' items using the current files.
+ * A file is changed only if every one of its SEARCH texts matches exactly once, so a file is never half-edited.
+ * Returns { edits, failures: [{ path, reason }] }.
+ */
+export function resolveEdits(edits, files) {
+  const now = { ...files };
+  const out = new Map();
+  const failures = [];
+  // whole-file writes first, then edits on top, then deletes
+  for (const e of edits) if (e.type === 'write') { now[e.path] = e.content; out.set(e.path, e); }
+  for (const e of edits) {
+    if (e.type !== 'edit') continue;
+    const fail = (reason) => failures.push({ path: e.path, reason });
+    if (!Object.hasOwn(now, e.path)) { fail('the file does not exist'); continue; }
+    if (!e.changes.length) { fail('no SEARCH/REPLACE pair was found'); continue; }
+    let text = now[e.path];
+    let reason = '';
+    for (const c of e.changes) {
+      const n = c.search ? text.split(c.search).length - 1 : 0;
+      if (n !== 1) { reason = n ? `a SEARCH text appears ${n} times` : 'a SEARCH text was not found'; break; }
+      const at = text.indexOf(c.search);
+      text = text.slice(0, at) + c.replace + text.slice(at + c.search.length);
+    }
+    if (reason) { fail(reason); continue; }
+    now[e.path] = text;
+    out.set(e.path, { type: 'write', path: e.path, content: text });
+  }
+  for (const e of edits) if (e.type === 'delete') out.set(e.path, e);
+  return { edits: [...out.values()], failures };
 }
 
 /** Text without the file blocks (for display). */
 export function stripEdits(text) {
   return text
     .replace(/<<<FILE\s+([^\n]+?)\s*\n[\s\S]*?\n?>>>(?=\s*(?:\n|$|<<<))/g, '')
+    .replace(new RegExp(EDIT_BLOCK, 'g'), '')
     .replace(/<<<DELETE\s+[^\n>]+?\s*>>>/g, '')
     .trim();
 }
@@ -99,34 +152,44 @@ export function projectContext(project, { activeFile, problems = [], consoleText
  * Call the configured model. messages: [{role:'user'|'assistant', content}]
  * onToken(textSoFar) is called as the response streams in.
  */
-export async function chat(settings, messages, { system = SYSTEM_PROMPT, onToken = () => {}, signal } = {}) {
+export async function chat(settings, messages, { system = SYSTEM_PROMPT, onToken = () => {}, onNotice = () => {}, signal } = {}) {
   const ai = settings.ai || {};
   if (!aiReady(settings)) throw new Error('No AI connected. Tap 🔌 Connect AI.');
   if (ai.provider === 'puter') return puterChat(ai, messages, system, onToken, signal);
-  if (ai.provider === 'anthropic') return anthropic(ai, messages, system, onToken, signal);
-  return openaiCompat(ai, messages, system, onToken, signal);
+  if (ai.provider === 'anthropic') return anthropic(ai, messages, system, onToken, signal, onNotice);
+  return openaiCompat(ai, messages, system, onToken, signal, onNotice);
 }
 
-async function readSSE(res, onEvent) {
+/** Read a server-sent-event stream. Errors thrown by onEvent reach the caller; malformed lines are skipped. */
+export async function readSSE(res, onEvent) {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  const handle = (raw) => { // returns true when the stream says it is finished
+    const line = raw.trim();
+    if (!line.startsWith('data:')) return false;
+    const data = line.slice(5).trim();
+    if (data === '[DONE]') return true;
+    let ev;
+    try { ev = JSON.parse(data); } catch { return false; }
+    onEvent(ev);
+    return false;
+  };
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
+    buf += done ? dec.decode() : dec.decode(value, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (data === '[DONE]') return;
-      try { onEvent(JSON.parse(data)); } catch { /* partial */ }
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (handle(line)) return;
     }
+    if (done) { handle(buf); return; } // the last event may have no trailing newline
   }
 }
 
-async function anthropic(ai, messages, system, onToken, signal) {
+const CUT_OFF = 'The AI reached its length limit, so this answer may be incomplete. Ask it to continue, or to make a smaller change.';
+
+async function anthropic(ai, messages, system, onToken, signal, onNotice) {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST', signal,
     headers: {
@@ -135,13 +198,14 @@ async function anthropic(ai, messages, system, onToken, signal) {
       'anthropic-version': '2023-06-01',
       'anthropic-dangerous-direct-browser-access': 'true',
     },
-    body: JSON.stringify({ model: ai.model || 'claude-sonnet-5-5', max_tokens: 16000, system, messages, stream: true }),
+    body: JSON.stringify({ model: ai.model || 'claude-sonnet-5-6', max_tokens: 16000, system, messages, stream: true }),
   });
   if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 400)}`);
   let text = '';
   await readSSE(res, (ev) => {
     if (ev.type === 'content_block_delta' && ev.delta && ev.delta.text) { text += ev.delta.text; onToken(text); }
-    if (ev.type === 'error') throw new Error(ev.error && ev.error.message);
+    if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason === 'max_tokens') onNotice(CUT_OFF);
+    if (ev.type === 'error') throw new Error('Anthropic API: ' + ((ev.error && ev.error.message) || 'unknown error'));
   });
   return text;
 }
@@ -187,7 +251,7 @@ async function puterChat(ai, messages, system, onToken, signal) {
   }
 }
 
-async function openaiCompat(ai, messages, system, onToken, signal) {
+async function openaiCompat(ai, messages, system, onToken, signal, onNotice) {
   const preset = AI_PROVIDERS[ai.provider] || AI_PROVIDERS.openai;
   const base = (ai.baseUrl && ai.baseUrl !== 'https://' ? ai.baseUrl : preset.baseUrl).replace(/\/$/, '');
   const headers = { 'content-type': 'application/json' };
@@ -207,7 +271,9 @@ async function openaiCompat(ai, messages, system, onToken, signal) {
     return text;
   }
   await readSSE(res, (ev) => {
+    if (ev.error) throw new Error('API: ' + (ev.error.message || JSON.stringify(ev.error)));
     const d = ev.choices && ev.choices[0] && ev.choices[0].delta;
+    if (ev.choices && ev.choices[0] && ev.choices[0].finish_reason === 'length') onNotice(CUT_OFF);
     if (d && d.content) { text += d.content; onToken(text); }
   });
   return text;

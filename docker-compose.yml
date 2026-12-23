@@ -7,7 +7,7 @@ services:
       - "3001:3001"
     environment:
       # Set a secret token and use http://localhost:3001?token=<it> as the Backend URL
-      - DEVENGINE_TOKEN=${DEVENGINE_TOKEN:-change-me}
+      - DEVENGINE_TOKEN=${DEVENGINE_TOKEN:?Set DEVENGINE_TOKEN to a secret value first}
     volumes:
       - workspaces:/home/runner/workspaces
     mem_limit: 2g

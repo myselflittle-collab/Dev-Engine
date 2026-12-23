@@ -13,10 +13,17 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { isAuthorized, isLoopbackHost, resolveStatic } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3001);
 const TOKEN = process.env.DEVENGINE_TOKEN || '';
+// Without a token, only this computer can connect.
+const HOST = process.env.HOST || (TOKEN ? '0.0.0.0' : '127.0.0.1');
+if (!TOKEN && !isLoopbackHost(HOST)) {
+  console.error(`Refusing to listen on ${HOST} without DEVENGINE_TOKEN: anyone on the network could run commands here.`);
+  process.exit(1);
+}
 const ROOT = path.resolve(process.env.DEVENGINE_WORKDIR || path.join(os.tmpdir(), 'devengine-workspaces'));
 const STATIC = path.resolve(process.env.DEVENGINE_STATIC || path.join(__dirname, '..'));
 const MAX_FILE = 2 * 1024 * 1024;
@@ -37,10 +44,8 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, name: 'dev-engine-server', pty: !!pty, languages: detectLanguages() }));
     return;
   }
-  let p = decodeURIComponent(url.pathname);
-  if (p.endsWith('/')) p += 'index.html';
-  const file = path.join(STATIC, p);
-  if (!file.startsWith(STATIC) || file.includes(`${path.sep}server${path.sep}`) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  const file = resolveStatic(STATIC, url.pathname);
+  if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
     res.writeHead(404); res.end('Not found'); return;
   }
   res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
@@ -110,7 +115,7 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 50 * 1024 * 1
 
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://x');
-  if (TOKEN && url.searchParams.get('token') !== TOKEN) { ws.close(4401, 'unauthorized'); return; }
+  if (!isAuthorized({ token: TOKEN, given: url.searchParams.get('token'), origin: req.headers.origin })) { ws.close(4401, 'unauthorized'); return; }
   const dir = path.join(ROOT, safeId(url.searchParams.get('project')));
   fs.mkdirSync(dir, { recursive: true });
   const known = new Set(Object.keys(readFiles(dir)));
@@ -118,6 +123,7 @@ wss.on('connection', (ws, req) => {
   let shell = null;
   const send = (m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
   const env = { ...process.env, TERM: 'xterm-256color', REPL_HOME: dir, FORCE_COLOR: '1', PYTHONUNBUFFERED: '1' };
+  delete env.DEVENGINE_TOKEN; // user code must not see the access token
 
   send({ t: 'hello', version: 1, pty: !!pty, languages: detectLanguages(), cwd: dir });
 
@@ -170,10 +176,10 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => { killProc(); if (shell) { try { shell.kill(); } catch { /* */ } shell = null; } });
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`\n  Dev Engine server running`);
   console.log(`  ➜ IDE:        http://localhost:${PORT}/`);
   console.log(`  ➜ Backend URL: http://localhost:${PORT}${TOKEN ? '?token=' + TOKEN : ''}  (paste into ⚙ Settings → Backend)`);
   console.log(`  ➜ Workspaces: ${ROOT}`);
-  console.log(`  ➜ Terminal:   ${pty ? 'node-pty' : 'script(1) fallback'}${TOKEN ? '' : '\n  ⚠ No DEVENGINE_TOKEN set — only run this on a trusted machine/network.'}\n`);
+  console.log(`  ➜ Terminal:   ${pty ? 'node-pty' : 'script(1) fallback'}${TOKEN ? '' : '\n  ➜ Access:     this computer only (set DEVENGINE_TOKEN to connect from other devices)'}\n`);
 });
